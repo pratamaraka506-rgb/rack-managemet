@@ -107,6 +107,9 @@
           </div>
         </div>
         <div class="flex items-center gap-2 md:gap-3">
+          <button onclick="forceRefresh()" title="Muat ulang data dari server" class="p-2 rounded-xl bg-canvas hover:bg-brand-soft text-slatehead hover:text-brand transition">
+            <i data-lucide="refresh-cw" class="w-4 h-4"></i>
+          </button>
           <div class="hidden sm:flex items-center gap-2 bg-canvas border border-borderline rounded-xl px-3 py-1.5">
             <i data-lucide="search" class="w-4 h-4 text-slatesub"></i>
             <input id="globalSearch" type="text" placeholder="Cari cabang / temuan..." oninput="renderCurrentView()"
@@ -126,7 +129,7 @@
       <main id="mainContent" class="flex-1 p-4 md:p-6 max-w-7xl w-full mx-auto space-y-5"></main>
 
       <footer class="hidden md:block text-center text-[11px] font-semibold text-slatesub py-3 tracking-widest">
-        RACK VALIDATION & AUDIT HUB • BY RAKADEKEN
+        RACK VALIDATION & AUDIT HUB &bull; BY RAKADEKEN
       </footer>
     </div>
 
@@ -158,6 +161,7 @@ const STATE = {
   points: [],
   users: [],
   dashboard: null,
+  dashboardLoadedKey: '',
   auditLogs: [],
   activeTab: 'dashboard',
   filterArea: 'ALL',
@@ -166,6 +170,7 @@ const STATE = {
   filterStatus: 'ALL',
   formItems: [],
   editingValidationId: null,
+  editMeta: { store_id: '', tanggal_kunjungan: '', ringkasan_umum: '' },
   currentDetail: null,
   chartInstance: null
 };
@@ -203,7 +208,8 @@ async function apiPost(action, payload = {}) {
   return res.json();
 }
 
-function compressImage(file, maxWidth = 1000, quality = 0.7) {
+// Kompresi lebih cepat & ringan agar proses simpan jauh lebih ngebut
+function compressImage(file, maxWidth = 720, quality = 0.62) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = reject;
@@ -225,8 +231,8 @@ function compressImage(file, maxWidth = 1000, quality = 0.7) {
   });
 }
 
-// Gabungkan beberapa foto menjadi 1 gambar kolase agar tetap kompatibel dengan Code.gs
-async function mergeImagesToGrid(base64List, maxCell = 600, quality = 0.72) {
+// Gabungkan beberapa foto menjadi 1 gambar kolase (ukuran ringan agar upload cepat)
+async function mergeImagesToGrid(base64List, maxCell = 480, quality = 0.65) {
   if (!base64List || base64List.length === 0) return '';
   if (base64List.length === 1) return base64List[0];
 
@@ -238,9 +244,9 @@ async function mergeImagesToGrid(base64List, maxCell = 600, quality = 0.72) {
   });
 
   const imgs = await Promise.all(base64List.map(loadImg));
-  const cols = imgs.length === 2 ? 2 : 2;
+  const cols = 2;
   const rows = Math.ceil(imgs.length / cols);
-  const gap = 8;
+  const gap = 6;
 
   const canvas = document.createElement('canvas');
   canvas.width = cols * maxCell + (cols + 1) * gap;
@@ -302,7 +308,10 @@ document.getElementById('loginForm').addEventListener('submit', async (e) => {
 
 function logout() {
   sessionStorage.removeItem('rv_session');
+  sessionStorage.removeItem('rv_dash_cache');
   STATE.user = null;
+  STATE.dashboard = null;
+  STATE.dashboardLoadedKey = '';
   document.getElementById('appShell').classList.add('hidden');
   document.getElementById('loginScreen').classList.remove('hidden');
 }
@@ -313,9 +322,29 @@ async function initApp() {
   document.getElementById('userName').textContent = STATE.user.nama_lengkap;
   document.getElementById('userRoleBadge').textContent = STATE.user.role.replace('_', ' ');
   document.getElementById('userAvatar').textContent = (STATE.user.nama_lengkap || 'U')[0].toUpperCase();
+
+  // Tampilkan data cache dulu jika ada agar instant load
+  const cached = sessionStorage.getItem('rv_dash_cache');
+  if (cached) {
+    try {
+      const parsed = JSON.parse(cached);
+      if (parsed.key === getDashCacheKey()) {
+        STATE.dashboard = parsed.data;
+        STATE.dashboardLoadedKey = parsed.key;
+      }
+    } catch (_) {}
+  }
+
   renderNav();
-  await loadDashboardData();
   switchTab('dashboard');
+  if (!STATE.dashboard) {
+    await loadDashboardData(true);
+    if (STATE.activeTab === 'dashboard') renderCurrentView();
+  }
+}
+
+function getDashCacheKey() {
+  return `${STATE.filterArea}__${STATE.filterMonth}__${STATE.user?.email || ''}`;
 }
 
 function renderNav() {
@@ -347,23 +376,46 @@ async function switchTab(tabId) {
   document.getElementById('pageTitle').textContent = item ? item.label : 'Dashboard';
   renderNav();
 
-  if (tabId === 'dashboard' || tabId === 'history') await loadDashboardData();
   if (tabId === 'validate' && !STATE.editingValidationId) resetFormItems();
-  if (tabId === 'audit' && STATE.user.role === 'SUPER_ADMIN') {
-    const res = await apiPost('getAuditLogs');
-    if (res.ok) STATE.auditLogs = res.logs || [];
-  }
   renderCurrentView();
+
+  // Muat data di latar belakang hanya jika cache belum cocok
+  if ((tabId === 'dashboard' || tabId === 'history') && STATE.dashboardLoadedKey !== getDashCacheKey()) {
+    await loadDashboardData(false);
+    if (STATE.activeTab === tabId) renderCurrentView();
+  }
+  if (tabId === 'audit' && STATE.user.role === 'SUPER_ADMIN' && STATE.auditLogs.length === 0) {
+    const res = await apiPost('getAuditLogs');
+    if (res.ok) {
+      STATE.auditLogs = res.logs || [];
+      if (STATE.activeTab === 'audit') renderCurrentView();
+    }
+  }
 }
 
-async function loadDashboardData() {
+async function forceRefresh() {
+  showToast('Menyegarkan data...');
+  await reloadBootstrap();
+  await loadDashboardData(true);
+  renderCurrentView();
+  showToast('Data terbaru sudah dimuat.');
+}
+
+async function loadDashboardData(force = false) {
+  const key = getDashCacheKey();
+  if (!force && STATE.dashboard && STATE.dashboardLoadedKey === key) return;
+
   const res = await apiPost('getDashboard', {
     area: STATE.filterArea,
     bulan: STATE.filterMonth,
     role: STATE.user.role,
     userEmail: STATE.user.email
   });
-  if (res.ok) STATE.dashboard = res;
+  if (res.ok) {
+    STATE.dashboard = res;
+    STATE.dashboardLoadedKey = key;
+    sessionStorage.setItem('rv_dash_cache', JSON.stringify({ key, data: res }));
+  }
 }
 
 function renderCurrentView() {
@@ -384,6 +436,7 @@ function renderCurrentView() {
 /* ==================== 1. DASHBOARD ==================== */
 
 function renderDashboard(el) {
+  const isLoading = !STATE.dashboard;
   const d = STATE.dashboard || { kpi: { avg_compliance: 0, stores_audited: 0, total_stores: 0, best_store: '-', best_score: 0, open_findings: 0 }, matrix: [], points: [], validations: [] };
   const areaOpts = STATE.user.role === 'SUPER_ADMIN'
     ? `<option value="ALL" ${STATE.filterArea === 'ALL' ? 'selected' : ''}>Semua Area</option>` + STATE.areas.map(a => `<option value="${a}" ${STATE.filterArea === a ? 'selected' : ''}>${a}</option>`).join('')
@@ -395,15 +448,15 @@ function renderDashboard(el) {
         <img src="logo.png" class="w-10 h-10 rounded-xl shadow-sm" alt="Emblem" />
         <div>
           <div class="text-sm font-bold text-slatehead">Ringkasan Kepatuhan Area</div>
-          <div class="text-xs text-slatesub">Monitor validasi rak & temuan cabang secara real-time</div>
+          <div class="text-xs text-slatesub">${isLoading ? 'Memuat data dari server...' : 'Monitor validasi rak & temuan cabang secara real-time'}</div>
         </div>
       </div>
       <div class="flex flex-wrap items-center gap-2">
-        <select onchange="STATE.filterArea=this.value;loadDashboardData().then(renderCurrentView)"
+        <select onchange="STATE.filterArea=this.value;loadDashboardData(true).then(renderCurrentView)"
           class="text-xs px-3 py-2 rounded-xl border border-borderline bg-white font-medium">
           ${areaOpts}
         </select>
-        <input type="month" value="${STATE.filterMonth}" onchange="STATE.filterMonth=this.value;loadDashboardData().then(renderCurrentView)"
+        <input type="month" value="${STATE.filterMonth}" onchange="STATE.filterMonth=this.value;loadDashboardData(true).then(renderCurrentView)"
           class="text-xs px-3 py-2 rounded-xl border border-borderline bg-white font-medium" />
         <button onclick="copyWAReport()" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5 transition">
           <i data-lucide="share-2" class="w-3.5 h-3.5"></i> Copy Report WA
@@ -414,22 +467,22 @@ function renderDashboard(el) {
     <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
       <div class="card p-4">
         <div class="text-xs text-slatesub font-medium">Avg Compliance</div>
-        <div class="text-2xl font-bold text-brand mt-1">${d.kpi.avg_compliance}%</div>
+        <div class="text-2xl font-bold text-brand mt-1">${isLoading ? '...' : d.kpi.avg_compliance + '%'}</div>
         <div class="text-[11px] text-slatesub mt-1">Rata-rata kepatuhan</div>
       </div>
       <div class="card p-4">
         <div class="text-xs text-slatesub font-medium">Stores Audited</div>
-        <div class="text-2xl font-bold text-slatehead mt-1">${d.kpi.stores_audited} <span class="text-sm font-normal text-slatesub">/ ${d.kpi.total_stores}</span></div>
+        <div class="text-2xl font-bold text-slatehead mt-1">${isLoading ? '...' : `${d.kpi.stores_audited} <span class="text-sm font-normal text-slatesub">/ ${d.kpi.total_stores}</span>`}</div>
         <div class="text-[11px] text-slatesub mt-1">Cabang tervalidasi</div>
       </div>
       <div class="card p-4">
         <div class="text-xs text-slatesub font-medium">Best Store</div>
-        <div class="text-sm font-bold text-emerald-700 mt-2 truncate" title="${d.kpi.best_store}">${d.kpi.best_store}</div>
+        <div class="text-sm font-bold text-emerald-700 mt-2 truncate" title="${d.kpi.best_store}">${isLoading ? '...' : d.kpi.best_store}</div>
         <div class="text-[11px] text-slatesub mt-1">Skor tertinggi: ${d.kpi.best_score}%</div>
       </div>
       <div class="card p-4">
         <div class="text-xs text-slatesub font-medium">Open Findings</div>
-        <div class="text-2xl font-bold text-amber-600 mt-1">${d.kpi.open_findings}</div>
+        <div class="text-2xl font-bold text-amber-600 mt-1">${isLoading ? '...' : d.kpi.open_findings}</div>
         <div class="text-[11px] text-slatesub mt-1">Belum foto after</div>
       </div>
     </div>
@@ -478,7 +531,7 @@ function renderDashboard(el) {
   `;
 
   const ctx = document.getElementById('complianceChart');
-  if (ctx) {
+  if (ctx && d.matrix.length > 0) {
     if (STATE.chartInstance) STATE.chartInstance.destroy();
     const labels = d.matrix.map(m => m.nama_cabang.replace('Alpro ', ''));
     const scores = d.matrix.map(m => m.skor_persen || 0);
@@ -520,10 +573,11 @@ function copyWAReport() {
   navigator.clipboard.writeText(txt).then(() => showToast('Report WA berhasil disalin!'));
 }
 
-/* ==================== 2. VALIDASI BARU ==================== */
+/* ==================== 2. VALIDASI BARU & EDIT ==================== */
 
 function resetFormItems() {
   STATE.editingValidationId = null;
+  STATE.editMeta = { store_id: '', tanggal_kunjungan: new Date().toISOString().slice(0, 10), ringkasan_umum: '' };
   STATE.formItems = STATE.points.map(p => ({
     detail_id: '',
     point_id: p.point_id,
@@ -537,6 +591,39 @@ function resetFormItems() {
     foto_before_base64: '',
     foto_url_before: ''
   }));
+}
+
+async function editValidation(validationId) {
+  showToast('Memuat data untuk diedit...');
+  const res = await apiPost('getValidationDetail', { validation_id: validationId });
+  if (!res.ok) return showToast(res.error || 'Gagal memuat data edit.', true);
+  const { header, details } = res;
+
+  STATE.editingValidationId = header.validation_id;
+  STATE.editMeta = {
+    store_id: header.store_id || '',
+    tanggal_kunjungan: String(header.tanggal_kunjungan || '').slice(0, 10),
+    ringkasan_umum: header.ringkasan_umum || ''
+  };
+  STATE.formItems = (details || []).map(d => ({
+    detail_id: d.detail_id || '',
+    point_id: d.point_id || '',
+    tipe_poin: d.tipe_poin || 'MASTER',
+    nama_poin: d.nama_poin || '',
+    status: d.status || 'SESUAI',
+    catatan_temuan: d.catatan_temuan || '',
+    action_plan: d.action_plan || '',
+    deadline: d.deadline ? String(d.deadline).slice(0, 10) : '',
+    foto_before_list: [],
+    foto_before_base64: '',
+    foto_url_before: d.foto_url_before || ''
+  }));
+
+  STATE.activeTab = 'validate';
+  document.getElementById('pageTitle').textContent = 'Edit Validasi';
+  renderNav();
+  renderCurrentView();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
 function addCustomFinding() {
@@ -571,30 +658,35 @@ function calcLiveScore() {
 }
 
 function renderValidateForm(el) {
-  const today = new Date().toISOString().slice(0, 10);
+  const isEditing = Boolean(STATE.editingValidationId);
+  const selectedDate = STATE.editMeta.tanggal_kunjungan || new Date().toISOString().slice(0, 10);
+  const selectedSummary = STATE.editMeta.ringkasan_umum || '';
   const score = calcLiveScore();
   const isSuper = STATE.user.role === 'SUPER_ADMIN';
   const myStores = isSuper ? STATE.stores : STATE.stores.filter(s => s.nama_area === STATE.user.nama_area);
-  const storeOpts = myStores.map(s => `<option value="${s.store_id}" data-area="${s.nama_area}" data-name="${s.nama_cabang}">${s.nama_cabang} (${s.tipe_cabang})</option>`).join('');
+  const storeOpts = myStores.map(s => `<option value="${s.store_id}" data-area="${s.nama_area}" data-name="${s.nama_cabang}" ${STATE.editMeta.store_id === s.store_id ? 'selected' : ''}>${s.nama_cabang} (${s.tipe_cabang})</option>`).join('');
 
   el.innerHTML = `
-    <div class="card p-4 md:p-5 space-y-4">
+    <div class="card p-4 md:p-5 space-y-4 ${isEditing ? 'border-brand ring-1 ring-brand/30' : ''}">
       <div class="flex items-center justify-between">
-        <h3 class="text-sm font-bold text-slatehead">${STATE.editingValidationId ? 'Edit Validasi' : 'Form Audit Validasi Baru'}</h3>
-        ${STATE.editingValidationId ? `<button onclick="resetFormItems();renderValidateForm(document.getElementById('mainContent'))" class="text-xs text-red-600 font-semibold">Batal Edit</button>` : ''}
+        <div>
+          <h3 class="text-sm font-bold text-slatehead">${isEditing ? 'Edit Riwayat Validasi' : 'Form Audit Validasi Baru'}</h3>
+          ${isEditing ? `<p class="text-[11px] text-brand font-medium">Anda dapat mengubah Nama Cabang/Toko, Tanggal, Status, Catatan, maupun Foto.</p>` : ''}
+        </div>
+        ${isEditing ? `<button onclick="resetFormItems();switchTab('history')" class="text-xs px-3 py-1.5 rounded-lg bg-red-50 text-red-600 font-semibold">Batal Edit</button>` : ''}
       </div>
       <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
         <div>
-          <label class="block text-xs font-semibold text-slatehead mb-1">Cabang</label>
-          <select id="valStore" class="w-full px-3 py-2 text-xs rounded-xl border border-borderline bg-white">${storeOpts || '<option value="">Belum ada cabang (tambah di Master Cabang)</option>'}</select>
+          <label class="block text-xs font-semibold text-slatehead mb-1">Cabang / Toko</label>
+          <select id="valStore" onchange="STATE.editMeta.store_id=this.value" class="w-full px-3 py-2 text-xs rounded-xl border border-borderline bg-white">${storeOpts || '<option value="">Belum ada cabang (tambah di Master Cabang)</option>'}</select>
         </div>
         <div>
           <label class="block text-xs font-semibold text-slatehead mb-1">Tanggal Kunjungan</label>
-          <input id="valDate" type="date" value="${today}" class="w-full px-3 py-2 text-xs rounded-xl border border-borderline bg-white" />
+          <input id="valDate" type="date" value="${selectedDate}" onchange="STATE.editMeta.tanggal_kunjungan=this.value" class="w-full px-3 py-2 text-xs rounded-xl border border-borderline bg-white" />
         </div>
         <div>
           <label class="block text-xs font-semibold text-slatehead mb-1">Ringkasan Umum</label>
-          <input id="valSummary" type="text" placeholder="Catatan umum kunjungan..." class="w-full px-3 py-2 text-xs rounded-xl border border-borderline bg-white" />
+          <input id="valSummary" type="text" value="${selectedSummary}" oninput="STATE.editMeta.ringkasan_umum=this.value" placeholder="Catatan umum kunjungan..." class="w-full px-3 py-2 text-xs rounded-xl border border-borderline bg-white" />
         </div>
       </div>
     </div>
@@ -653,7 +745,7 @@ function renderValidateForm(el) {
                 <i data-lucide="images" class="w-3.5 h-3.5 text-brand"></i> Galeri (Banyak)
                 <input type="file" accept="image/*" multiple class="hidden" onchange="handlePhotoPick(event, ${idx})" />
               </label>
-              ${list.length > 0 ? `<span class="text-[11px] font-semibold text-emerald-700">${list.length} foto dipilih</span>` : (it.foto_url_before ? '' : `<span class="text-[11px] text-slatesub">Belum ada foto</span>`)}
+              ${list.length > 0 ? `<span class="text-[11px] font-semibold text-emerald-700">${list.length} foto baru dipilih</span>` : (it.foto_url_before ? `<span class="text-[11px] text-slatesub">Foto lama tersimpan</span>` : `<span class="text-[11px] text-slatesub">Belum ada foto</span>`)}
             </div>
             ${(list.length > 0 || it.foto_url_before) ? `
               <div class="flex flex-wrap items-center gap-2 pt-1">
@@ -688,7 +780,7 @@ function renderValidateForm(el) {
       </div>
       <button onclick="submitValidation()" id="submitValBtn"
         class="px-5 py-2 rounded-xl bg-brand hover:bg-brand-hover text-white text-xs font-bold shadow-sm flex items-center gap-1.5">
-        <i data-lucide="save" class="w-4 h-4"></i> Simpan Validasi
+        <i data-lucide="save" class="w-4 h-4"></i> ${isEditing ? 'Simpan Perubahan' : 'Simpan Validasi'}
       </button>
     </div>
   `;
@@ -700,7 +792,7 @@ async function handlePhotoPick(e, idx) {
   showToast(`Mengompres ${files.length} foto...`);
   if (!STATE.formItems[idx].foto_before_list) STATE.formItems[idx].foto_before_list = [];
   for (const file of files) {
-    const compressed = await compressImage(file, 900, 0.72);
+    const compressed = await compressImage(file, 720, 0.62);
     STATE.formItems[idx].foto_before_list.push(compressed);
   }
   e.target.value = '';
@@ -719,6 +811,7 @@ async function submitValidation() {
   if (!sel.value) return showToast('Tambahkan cabang terlebih dahulu di menu Master Cabang.', true);
   const opt = sel.options[sel.selectedIndex];
   const btn = document.getElementById('submitValBtn');
+  const isEditing = Boolean(STATE.editingValidationId);
   btn.disabled = true;
   btn.textContent = 'Menyiapkan foto...';
 
@@ -726,7 +819,7 @@ async function submitValidation() {
   for (const it of STATE.formItems) {
     let finalBase64 = it.foto_before_base64 || '';
     if (it.foto_before_list && it.foto_before_list.length > 0) {
-      finalBase64 = await mergeImagesToGrid(it.foto_before_list, 600, 0.72);
+      finalBase64 = await mergeImagesToGrid(it.foto_before_list, 480, 0.65);
     }
     preparedDetails.push({
       detail_id: it.detail_id,
@@ -756,16 +849,17 @@ async function submitValidation() {
     details: preparedDetails
   };
 
-  const action = STATE.editingValidationId ? 'updateValidation' : 'createValidation';
+  const action = isEditing ? 'updateValidation' : 'createValidation';
   const res = await apiPost(action, payload);
   btn.disabled = false;
   if (res.ok) {
-    showToast(`Validasi tersimpan! Skor: ${res.skor_persen}%`);
+    showToast(`${isEditing ? 'Perubahan tersimpan' : 'Validasi tersimpan'}! Skor: ${res.skor_persen}%`);
     resetFormItems();
+    await loadDashboardData(true);
     switchTab('history');
   } else {
     showToast(res.error || 'Gagal menyimpan validasi.', true);
-    btn.innerHTML = '<i data-lucide="save" class="w-4 h-4"></i> Simpan Validasi';
+    btn.innerHTML = `<i data-lucide="save" class="w-4 h-4"></i> ${isEditing ? 'Simpan Perubahan' : 'Simpan Validasi'}`;
     lucide.createIcons();
   }
 }
@@ -796,7 +890,7 @@ function renderHistory(el) {
           <option value="CLOSED" ${STATE.filterStatus === 'CLOSED' ? 'selected' : ''}>CLOSED</option>
         </select>
       </div>
-      <div class="text-xs text-slatesub font-medium">${filtered.length} riwayat ditemukan</div>
+      <div class="text-xs text-slatesub font-medium">${!STATE.dashboard ? 'Memuat...' : `${filtered.length} riwayat ditemukan`}</div>
     </div>
 
     <div class="card overflow-hidden">
@@ -824,7 +918,8 @@ function renderHistory(el) {
                   <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${v.status_tindak_lanjut === 'CLOSED' ? 'badge-sesuai' : 'badge-catatan'}">${v.status_tindak_lanjut}</span>
                 </td>
                 <td class="p-3 text-right space-x-1 whitespace-nowrap">
-                  <button onclick="viewValidationDetail('${v.validation_id}')" class="px-2 py-1 rounded-lg bg-canvas hover:bg-brand-soft text-brand font-semibold">Detail</button>
+                  <button onclick="viewValidationDetail('${v.validation_id}')" class="px-2 py-1 rounded-lg bg-canvas hover:bg-brand-soft text-slatehead font-semibold">Detail</button>
+                  <button onclick="editValidation('${v.validation_id}')" class="px-2 py-1 rounded-lg bg-brand-soft hover:bg-brand hover:text-white text-brand font-semibold transition">Edit</button>
                   <button onclick="confirmDeleteValidation('${v.validation_id}', '${v.nama_cabang}')" class="px-2 py-1 rounded-lg bg-red-50 text-red-600 font-semibold">Hapus</button>
                 </td>
               </tr>
@@ -846,9 +941,10 @@ async function viewValidationDetail(validationId) {
     <div class="flex items-start justify-between gap-2 mb-4">
       <div>
         <h3 class="text-base font-bold text-slatehead">${header.nama_cabang}</h3>
-        <p class="text-xs text-slatesub">${header.tanggal_kunjungan} • MT: ${header.nama_mt} • Skor: <strong class="text-brand">${header.skor_persen}%</strong></p>
+        <p class="text-xs text-slatesub">${header.tanggal_kunjungan} &bull; MT: ${header.nama_mt} &bull; Skor: <strong class="text-brand">${header.skor_persen}%</strong></p>
       </div>
       <div class="flex items-center gap-1.5">
+        <button onclick="closeModal();editValidation('${header.validation_id}')" class="px-2.5 py-1.5 rounded-lg bg-brand-soft text-brand text-[11px] font-semibold">Edit</button>
         <button onclick="printValidationReport()" class="px-3 py-1.5 rounded-lg bg-brand hover:bg-brand-hover text-white text-[11px] font-semibold flex items-center gap-1">
           <i data-lucide="printer" class="w-3.5 h-3.5"></i> Cetak / PDF
         </button>
@@ -939,7 +1035,7 @@ function printValidationReport() {
       <div class="kop">
         <div>
           <h1>LAPORAN VALIDASI & AUDIT RAK</h1>
-          <p>RACK VALIDATION & AUDIT HUB • BY RAKADEKEN</p>
+          <p>RACK VALIDATION & AUDIT HUB &bull; BY RAKADEKEN</p>
         </div>
         <div style="text-align:right;font-size:12px;">
           <strong>Skor Kepatuhan</strong><br/>
@@ -965,7 +1061,7 @@ function printValidationReport() {
         <tbody>${rowsHtml}</tbody>
       </table>
       <p style="font-size:10px;color:#667085;margin-top:16px;text-align:center;">
-        Dicetak otomatis dari Rack Validation & Audit Hub • BY RAKADEKEN
+        Dicetak otomatis dari Rack Validation & Audit Hub &bull; BY RAKADEKEN
       </p>
       <script>
         window.onload = function() {
@@ -984,9 +1080,9 @@ async function uploadAfter(e, detailId, valId, area, store, date) {
   showToast(`Mengunggah ${files.length} foto after...`);
   const list = [];
   for (const file of files) {
-    list.push(await compressImage(file, 900, 0.72));
+    list.push(await compressImage(file, 720, 0.62));
   }
-  const finalBase64 = await mergeImagesToGrid(list, 600, 0.72);
+  const finalBase64 = await mergeImagesToGrid(list, 480, 0.65);
   const res = await apiPost('uploadAfterPhoto', {
     detail_id: detailId,
     validation_id: valId,
@@ -999,7 +1095,7 @@ async function uploadAfter(e, detailId, valId, area, store, date) {
   if (res.ok) {
     showToast('Foto after berhasil diunggah!');
     closeModal();
-    await loadDashboardData();
+    await loadDashboardData(true);
     renderCurrentView();
   } else {
     showToast(res.error || 'Gagal upload.', true);
@@ -1022,7 +1118,7 @@ async function doDeleteValidation(id) {
   closeModal();
   if (res.ok) {
     showToast('Validasi dihapus.');
-    await loadDashboardData();
+    await loadDashboardData(true);
     renderCurrentView();
   } else showToast(res.error || 'Gagal menghapus.', true);
 }
@@ -1107,14 +1203,14 @@ async function saveStore(id) {
   const payload = { store_id: id, nama_area: document.getElementById('stArea').value.trim(), nama_cabang: document.getElementById('stName').value.trim(), tipe_cabang: document.getElementById('stType').value };
   const res = await apiPost(id ? 'updateStore' : 'createStore', payload);
   closeModal();
-  if (res.ok) { showToast('Cabang disimpan!'); await reloadBootstrap(); renderCurrentView(); }
+  if (res.ok) { showToast('Cabang disimpan!'); await reloadBootstrap(); await loadDashboardData(true); renderCurrentView(); }
   else showToast(res.error || 'Gagal menyimpan.', true);
 }
 
 async function deleteStore(id) {
   if (!confirm('Nonaktifkan cabang ini?')) return;
   const res = await apiPost('deleteStore', { store_id: id });
-  if (res.ok) { showToast('Cabang dinonaktifkan.'); await reloadBootstrap(); renderCurrentView(); }
+  if (res.ok) { showToast('Cabang dinonaktifkan.'); await reloadBootstrap(); await loadDashboardData(true); renderCurrentView(); }
   else showToast(res.error || 'Gagal menghapus.', true);
 }
 
@@ -1178,14 +1274,14 @@ async function savePoint(id) {
   const payload = { point_id: id, urutan: document.getElementById('ptOrder').value, nama_poin: document.getElementById('ptName').value, deskripsi: document.getElementById('ptDesc').value, kategori: document.getElementById('ptCat').value };
   const res = await apiPost(id ? 'updatePoint' : 'createPoint', payload);
   closeModal();
-  if (res.ok) { showToast('Poin disimpan!'); await reloadBootstrap(); renderCurrentView(); }
+  if (res.ok) { showToast('Poin disimpan!'); await reloadBootstrap(); await loadDashboardData(true); renderCurrentView(); }
   else showToast(res.error || 'Gagal.', true);
 }
 
 async function deletePoint(id) {
   if (!confirm('Nonaktifkan poin ini?')) return;
   const res = await apiPost('deletePoint', { point_id: id });
-  if (res.ok) { showToast('Poin dinonaktifkan.'); await reloadBootstrap(); renderCurrentView(); }
+  if (res.ok) { showToast('Poin dinonaktifkan.'); await reloadBootstrap(); await loadDashboardData(true); renderCurrentView(); }
 }
 
 /* ==================== 6. MANAJEMEN MT ==================== */
