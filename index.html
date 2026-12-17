@@ -126,7 +126,7 @@
       <main id="mainContent" class="flex-1 p-4 md:p-6 max-w-7xl w-full mx-auto space-y-5"></main>
 
       <footer class="hidden md:block text-center text-[11px] font-semibold text-slatesub py-3 tracking-widest">
-        RACK VALIDATION & AUDIT HUB &bull; BY RAKADEKEN
+        RACK VALIDATION & AUDIT HUB • BY RAKADEKEN
       </footer>
     </div>
 
@@ -166,6 +166,7 @@ const STATE = {
   filterStatus: 'ALL',
   formItems: [],
   editingValidationId: null,
+  currentDetail: null,
   chartInstance: null
 };
 
@@ -750,14 +751,20 @@ async function viewValidationDetail(validationId) {
   const res = await apiPost('getValidationDetail', { validation_id: validationId });
   if (!res.ok) return showToast(res.error || 'Gagal memuat detail.', true);
   const { header, details } = res;
+  STATE.currentDetail = { header, details };
 
   openModal(`
-    <div class="flex items-start justify-between mb-4">
+    <div class="flex items-start justify-between gap-2 mb-4">
       <div>
         <h3 class="text-base font-bold text-slatehead">${header.nama_cabang}</h3>
-        <p class="text-xs text-slatesub">${header.tanggal_kunjungan} &bull; MT: ${header.nama_mt} &bull; Skor: <strong class="text-brand">${header.skor_persen}%</strong></p>
+        <p class="text-xs text-slatesub">${header.tanggal_kunjungan} • MT: ${header.nama_mt} • Skor: <strong class="text-brand">${header.skor_persen}%</strong></p>
       </div>
-      <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-canvas"><i data-lucide="x" class="w-4 h-4"></i></button>
+      <div class="flex items-center gap-1.5">
+        <button onclick="printValidationReport()" class="px-3 py-1.5 rounded-lg bg-brand hover:bg-brand-hover text-white text-[11px] font-semibold flex items-center gap-1">
+          <i data-lucide="printer" class="w-3.5 h-3.5"></i> Cetak / PDF
+        </button>
+        <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-canvas"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
     </div>
     <div class="space-y-3">
       ${details.map(d => `
@@ -782,6 +789,98 @@ async function viewValidationDetail(validationId) {
       `).join('')}
     </div>
   `);
+}
+
+function printValidationReport() {
+  const d = STATE.currentDetail;
+  if (!d) return showToast('Data detail tidak ditemukan.', true);
+  const { header, details } = d;
+
+  const rowsHtml = details.map((it, i) => `
+    <tr>
+      <td style="text-align:center;">${i + 1}</td>
+      <td>
+        <strong>${it.nama_poin}</strong>
+        ${it.tipe_poin === 'TEMUAN_BARU' ? '<span style="font-size:10px;background:#EBF3FF;color:#0D6EFD;padding:2px 5px;border-radius:4px;margin-left:4px;">BARU</span>' : ''}
+        ${it.catatan_temuan ? `<div style="font-size:11px;color:#475467;margin-top:4px;"><strong>Temuan:</strong> ${it.catatan_temuan}</div>` : ''}
+        ${it.action_plan ? `<div style="font-size:11px;color:#475467;"><strong>Action Plan:</strong> ${it.action_plan} ${it.deadline ? `(Deadline: ${it.deadline})` : ''}</div>` : ''}
+      </td>
+      <td style="text-align:center;font-weight:bold;color:${it.status === 'SESUAI' ? '#027A48' : it.status === 'CATATAN' ? '#B54708' : '#B42318'};">
+        ${it.status.replace('_', ' ')}
+      </td>
+      <td style="text-align:center;">
+        ${it.foto_url_before ? `<img src="${it.foto_url_before}" style="width:110px;height:110px;object-fit:cover;border-radius:6px;border:1px solid #ddd;" />` : '<span style="color:#98A2B3;font-size:11px;">-</span>'}
+      </td>
+      <td style="text-align:center;">
+        ${it.foto_url_after ? `<img src="${it.foto_url_after}" style="width:110px;height:110px;object-fit:cover;border-radius:6px;border:1px solid #12B76A;" />` : '<span style="color:#98A2B3;font-size:11px;">-</span>'}
+      </td>
+    </tr>
+  `).join('');
+
+  const printWin = window.open('', '_blank', 'width=960,height=720');
+  printWin.document.write(`
+    <!DOCTYPE html>
+    <html lang="id">
+    <head>
+      <meta charset="UTF-8" />
+      <title>Laporan Audit - ${header.nama_cabang} (${header.tanggal_kunjungan})</title>
+      <style>
+        body { font-family: Arial, sans-serif; color: #101828; padding: 24px; margin: 0; }
+        .kop { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #0D6EFD; padding-bottom: 12px; margin-bottom: 16px; }
+        .kop h1 { margin: 0; font-size: 18px; color: #0D6EFD; }
+        .kop p { margin: 2px 0 0; font-size: 11px; color: #667085; letter-spacing: 1px; font-weight: bold; }
+        .meta { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; background: #F4F7FB; padding: 12px; border-radius: 8px; margin-bottom: 16px; font-size: 12px; }
+        .meta div span { display: block; font-size: 10px; color: #667085; }
+        table { width: 100%; border-collapse: collapse; font-size: 12px; }
+        th, td { border: 1px solid #D0D5DD; padding: 8px; vertical-align: top; }
+        th { background: #0D6EFD; color: #FFFFFF; font-size: 11px; }
+        @media print {
+          body { padding: 0; }
+          tr { page-break-inside: avoid; }
+        }
+      </style>
+    </head>
+    <body>
+      <div class="kop">
+        <div>
+          <h1>LAPORAN VALIDASI & AUDIT RAK</h1>
+          <p>RACK VALIDATION & AUDIT HUB • BY RAKADEKEN</p>
+        </div>
+        <div style="text-align:right;font-size:12px;">
+          <strong>Skor Kepatuhan</strong><br/>
+          <span style="font-size:22px;font-weight:bold;color:#0D6EFD;">${header.skor_persen}%</span>
+        </div>
+      </div>
+      <div class="meta">
+        <div><span>Cabang</span><strong>${header.nama_cabang}</strong></div>
+        <div><span>Cluster / Area</span><strong>${header.nama_area}</strong></div>
+        <div><span>Tanggal Kunjungan</span><strong>${String(header.tanggal_kunjungan).slice(0, 10)}</strong></div>
+        <div><span>Auditor (MT)</span><strong>${header.nama_mt}</strong></div>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th style="width:32px;">No</th>
+            <th>Poin Checklist & Temuan</th>
+            <th style="width:95px;">Status</th>
+            <th style="width:125px;">Foto Before</th>
+            <th style="width:125px;">Foto After</th>
+          </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+      <p style="font-size:10px;color:#667085;margin-top:16px;text-align:center;">
+        Dicetak otomatis dari Rack Validation & Audit Hub • BY RAKADEKEN
+      </p>
+      <script>
+        window.onload = function() {
+          setTimeout(function() { window.print(); }, 600);
+        };
+      <\/script>
+    </body>
+    </html>
+  `);
+  printWin.document.close();
 }
 
 async function uploadAfter(e, detailId, valId, area, store, date) {
