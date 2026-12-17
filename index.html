@@ -143,7 +143,14 @@
   <div id="toast" class="hidden fixed top-5 right-5 z-[60] px-4 py-2.5 rounded-xl bg-slatehead text-white text-xs font-medium shadow-lg"></div>
 
 <script>
-const API_URL = '/api';
+// WAJIB: Ganti teks di bawah ini dengan URL Web App Google Apps Script Anda (berakhiran /exec)
+// agar semua user (MT) bisa langsung login tanpa perlu input URL lagi.
+const DEFAULT_API_URL = 'https://script.google.com/macros/s/AKfycbzgtm2CEJ6ARbKMBtc3kr6dJwT2rRGMt8ZvDUkJeimUUyU9dLr3COprjfDkl9AMRnM6/exec';
+
+function getApiUrl() {
+  return (localStorage.getItem('rv_gas_url') || DEFAULT_API_URL || '').trim();
+}
+
 const STATE = {
   user: null,
   areas: [],
@@ -170,6 +177,7 @@ const MENU_ITEMS = [
   { id: 'points', label: 'Master Poin', icon: 'list-checks', adminOnly: false },
   { id: 'users', label: 'Manajemen MT', icon: 'users', adminOnly: true },
   { id: 'audit', label: 'Audit Log', icon: 'shield-check', adminOnly: true },
+  { id: 'settings', label: 'Pengaturan', icon: 'settings', adminOnly: true },
 ];
 
 function showToast(msg, isError = false) {
@@ -181,10 +189,14 @@ function showToast(msg, isError = false) {
 }
 
 async function apiPost(action, payload = {}) {
+  const url = getApiUrl();
+  if (!url || !url.startsWith('https://script.google.com/')) {
+    throw new Error('URL Web App Google Apps Script belum diatur di kode index.html (DEFAULT_API_URL).');
+  }
   const actor = STATE.user ? { actor_email: STATE.user.email, actor_role: STATE.user.role } : {};
-  const res = await fetch(API_URL, {
+  const res = await fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
     body: JSON.stringify({ action, ...actor, ...payload })
   });
   return res.json();
@@ -240,7 +252,7 @@ document.getElementById('loginForm').addEventListener('submit', async (e) => {
       initApp();
     }
   } catch (err) {
-    errEl.textContent = 'Gagal terhubung ke server API.';
+    errEl.textContent = err.message || 'Gagal terhubung ke server API.';
     errEl.classList.remove('hidden');
   } finally {
     btn.disabled = false;
@@ -325,6 +337,7 @@ function renderCurrentView() {
     case 'points': renderPoints(container); break;
     case 'users': renderUsers(container); break;
     case 'audit': renderAuditLogs(container); break;
+    case 'settings': renderSettings(container); break;
   }
   lucide.createIcons();
 }
@@ -425,7 +438,6 @@ function renderDashboard(el) {
     </div>
   `;
 
-  // Render Chart.js
   const ctx = document.getElementById('complianceChart');
   if (ctx) {
     if (STATE.chartInstance) STATE.chartInstance.destroy();
@@ -1056,6 +1068,48 @@ function renderAuditLogs(el) {
       </div>
     </div>
   `;
+}
+
+/* ==================== 8. PENGATURAN (SUPER ADMIN ONLY) ==================== */
+
+function renderSettings(el) {
+  if (STATE.user.role !== 'SUPER_ADMIN') {
+    el.innerHTML = `<div class="card p-6 text-center text-xs text-red-600 font-semibold">Akses ditolak. Khusus Super Admin.</div>`;
+    return;
+  }
+  const currentUrl = getApiUrl();
+  el.innerHTML = `
+    <div class="card p-5 max-w-2xl space-y-4">
+      <div>
+        <h3 class="text-sm font-bold text-slatehead">Pengaturan URL Web App Google Apps Script</h3>
+        <p class="text-xs text-slatesub mt-1">Ubah URL backend API di sini untuk pengujian di perangkat ini. Untuk permanen bagi semua user MT, pastikan konstanta <code>DEFAULT_API_URL</code> di dalam <code>index.html</code> sudah diisi URL <code>/exec</code> yang aktif.</p>
+      </div>
+      <div>
+        <label class="block text-xs font-semibold text-slatehead mb-1.5">URL Web App (/exec)</label>
+        <input id="gasUrlInput" type="url" value="${currentUrl}" placeholder="https://script.google.com/macros/s/.../exec"
+          class="w-full px-3.5 py-2.5 text-xs rounded-xl border border-borderline focus:outline-none focus:ring-2 focus:ring-brand/30 focus:border-brand" />
+      </div>
+      <div class="flex flex-wrap gap-2">
+        <button onclick="saveGasUrlSetting()" class="px-4 py-2 rounded-xl bg-brand hover:bg-brand-hover text-white text-xs font-semibold">Simpan URL</button>
+        <button onclick="resetGasUrlSetting()" class="px-4 py-2 rounded-xl border border-borderline text-xs font-semibold text-slatehead hover:bg-canvas">Reset ke Default</button>
+      </div>
+    </div>
+  `;
+}
+
+function saveGasUrlSetting() {
+  const val = (document.getElementById('gasUrlInput')?.value || '').trim();
+  if (!val.startsWith('https://script.google.com/')) {
+    return showToast('URL tidak valid. Harus diawali https://script.google.com/', true);
+  }
+  localStorage.setItem('rv_gas_url', val);
+  showToast('URL Web App berhasil disimpan!');
+}
+
+function resetGasUrlSetting() {
+  localStorage.removeItem('rv_gas_url');
+  showToast('URL dikembalikan ke DEFAULT_API_URL.');
+  renderCurrentView();
 }
 
 async function reloadBootstrap() {
